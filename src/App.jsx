@@ -1257,8 +1257,9 @@ function Topbar({ page, role, unread, onMenuOpen }) {
    AUTH SYSTEM
    ═══════════════════════════════════════════════════════════════════════════ */
 
-/* ─── Mock user store (replace with real JWT calls to Spring Boot) ───────── */
-const MOCK_USERS = [
+/* ─── Persistent user store backed by localStorage ───────────────────────── */
+// Seed users — only written once, never overwritten on subsequent loads
+const SEED_USERS = [
   { id: 1,  email: "elena@scholr.edu",   password: "Tutor@123",  role: "tutor",   name: "Dr. Elena Voss",    avatar: "EV", approved: true  },
   { id: 2,  email: "james@scholr.edu",   password: "Tutor@456",  role: "tutor",   name: "Prof. James Okoro", avatar: "JO", approved: true  },
   { id: 3,  email: "alex@student.edu",   password: "Student@1",  role: "student", name: "Alex Singh",        avatar: "AS", approved: true  },
@@ -1266,6 +1267,36 @@ const MOCK_USERS = [
   { id: 5,  email: "pending@scholr.edu", password: "Tutor@789",  role: "tutor",   name: "Dr. Pending User",  avatar: "PU", approved: false },
   { id: 99, email: "admin@scholr.edu",   password: "Admin@2026", role: "admin",   name: "Platform Admin",    avatar: "PA", approved: true  },
 ];
+
+// Load from localStorage, falling back to seed data on first ever run
+const loadUsers = () => {
+  try {
+    const stored = localStorage.getItem("scholr_users");
+    if (stored) return JSON.parse(stored);
+  } catch {}
+  // First run — seed and persist
+  localStorage.setItem("scholr_users", JSON.stringify(SEED_USERS));
+  return SEED_USERS;
+};
+
+const saveUsers = (users) => {
+  try { localStorage.setItem("scholr_users", JSON.stringify(users)); } catch {}
+};
+
+// Live in-memory array, always in sync with localStorage
+let MOCK_USERS = loadUsers();
+
+// Helper: add a new user and persist immediately
+const persistUser = (user) => {
+  MOCK_USERS = [...MOCK_USERS, user];
+  saveUsers(MOCK_USERS);
+};
+
+// Helper: update an existing user and persist
+const persistUserUpdate = (id, changes) => {
+  MOCK_USERS = MOCK_USERS.map(u => u.id === id ? { ...u, ...changes } : u);
+  saveUsers(MOCK_USERS);
+};
 
 /* ─── Validation helpers ─────────────────────────────────────────────────── */
 const VALIDATORS = {
@@ -1472,7 +1503,7 @@ function RegisterForm({ selectedRole, onRegister, onSwitch }) {
         approved: selectedRole === "student", // tutors need admin approval
         ...(selectedRole === "student" ? { studentId: form.values.studentId } : { subject: form.values.subject }),
       };
-      MOCK_USERS.push(newUser);
+      persistUser(newUser);
       if (selectedRole === "tutor") {
         setLoading(false);
         setError(""); 
@@ -1638,8 +1669,8 @@ function AdminDashboard({ courses, onUpdateCourse, onLogout }) {
 
   const showToast = (msg, type = "success") => { setToast({ msg, type }); setTimeout(() => setToast(null), 3000); };
 
-  const approveUser  = (id) => { setUsers(us => us.map(u => u.id === id ? { ...u, approved: true  } : u)); const u = users.find(x => x.id === id); MOCK_USERS.find(x => x.id === id).approved = true; showToast(`${u?.name} approved successfully`); };
-  const suspendUser  = (id) => { setUsers(us => us.map(u => u.id === id ? { ...u, suspended: !u.suspended } : u)); showToast("User status updated"); };
+  const approveUser  = (id) => { setUsers(us => us.map(u => u.id === id ? { ...u, approved: true  } : u)); persistUserUpdate(id, { approved: true });  showToast(`${users.find(x => x.id === id)?.name} approved successfully`); };
+  const suspendUser  = (id) => { const u = users.find(x => x.id === id); const next = !u?.suspended; setUsers(us => us.map(u => u.id === id ? { ...u, suspended: next } : u)); persistUserUpdate(id, { suspended: next }); showToast("User status updated"); };
   const deleteUser   = (id) => { if (!window.confirm("Remove this user permanently?")) return; setUsers(us => us.filter(u => u.id !== id)); showToast("User removed", "error"); };
   const deleteCourse = (id) => { if (!window.confirm("Delete this course?")) return; onUpdateCourse({ id, _delete: true }); showToast("Course deleted", "error"); };
 
@@ -1847,7 +1878,17 @@ function AdminDashboard({ courses, onUpdateCourse, onLogout }) {
 
 /* ─── Root App ────────────────────────────────────────────────────────────────*/
 export default function App() {
-  const [currentUser, setCurrentUser] = useState(null);  // null = not logged in
+  // Restore session from localStorage so refresh doesn't log the user out
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem("scholr_session");
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      // Re-validate against current user store (handles suspension/deletion)
+      const fresh = MOCK_USERS.find(u => u.id === parsed.id && u.email === parsed.email);
+      return (fresh && fresh.approved && !fresh.suspended) ? fresh : null;
+    } catch { return null; }
+  });
   const [page,        setPage]        = useState("dashboard");
   const [courses,     setCourses]     = useState(SEED_COURSES);
   const [messages,    setMessages]    = useState(SEED_MESSAGES);
@@ -1868,8 +1909,14 @@ export default function App() {
     }]);
   }, [courses]);
 
-  const handleLogin  = useCallback((user) => { setCurrentUser(user); setPage("dashboard"); }, []);
-  const handleLogout = useCallback(() => { setCurrentUser(null); setPage("dashboard"); }, []);
+  const handleLogin  = useCallback((user) => {
+    try { localStorage.setItem("scholr_session", JSON.stringify(user)); } catch {}
+    setCurrentUser(user); setPage("dashboard");
+  }, []);
+  const handleLogout = useCallback(() => {
+    try { localStorage.removeItem("scholr_session"); } catch {}
+    setCurrentUser(null); setPage("dashboard");
+  }, []);
 
   // Determine the "role" used by existing sidebar (tutor/student) from the logged-in user
   const role = currentUser?.role || "student";
